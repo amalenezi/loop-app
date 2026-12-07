@@ -28,7 +28,7 @@ async function saveAuthForFrames(session) {
 function signInScreen(note = '') {
   show(`
     <h1>${canvasId ? 'You’ve been invited to a canvas' : 'Sign in to Loop'}</h1>
-    <p>Sign in with the email address the invite was sent to.</p>
+    <p>${canvasId ? 'Sign in with the email address the invite was sent to.' : 'See your projects on every computer of yours, and what has been shared with you.'}</p>
     <button class="g-btn" id="g-google">${GOOGLE}Continue with Google</button>
     <details class="g-alt"><summary>Use an email link instead</summary>
       <div class="g-row"><input id="g-email" type="email" placeholder="you@company.com"><button id="g-send">Send link</button></div>
@@ -47,17 +47,42 @@ function signInScreen(note = '') {
   };
 }
 
+// Signed in, with no canvas asked for: your projects on each of your computers (Loop Home on each one tells your
+// account their names), then the canvases other people shared with you. A project opens through Loop Home on the
+// computer you are at (it starts it if it is asleep); on another computer it says where it lives, and offers its
+// shared copy when it has one.
+const HOME = 'http://localhost:4800';
+const when = t => { if (!t) return ''; const s = (Date.now() - Date.parse(t)) / 1000, d = new Date(t); return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : s < 7 * 86400 ? `${Math.round(s / 86400)}d ago` : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 async function listScreen(user) {
-  const { data, error } = await sb.from('canvases').select('id,name,owner_id,owner_name,owner_avatar,updated_at').order('updated_at', { ascending: false });
-  if (error) return show(`<h1>Something went wrong</h1><p>${esc(error.message)}</p>`);
+  if (!document.getElementById('g-dev-css')) document.head.insertAdjacentHTML('beforeend', '<style id="g-dev-css">.g-h2{margin:22px 0 8px;font:600 14px/1.3 inherit}.g-dev{margin-top:16px}.g-dev-h{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}.g-dev-h b{font-weight:600}.g-dev-h small{opacity:.6;font-size:12px}.g-dev-h .g-link{margin-left:auto;font-size:12px;opacity:.7}</style>'); // (its own styles, so the page works with whichever build of the rest is published)
+  const [mine, shared] = await Promise.all([
+    sb.from('projects').select('device_id,device_name,project_id,name,frames,canvas_id,edited_at,seen_at').order('edited_at', { ascending: false, nullsFirst: false }),
+    sb.from('canvases').select('id,name,owner_id,owner_name,owner_avatar,updated_at').order('updated_at', { ascending: false }),
+  ]);
+  if (shared.error) return show(`<h1>Something went wrong</h1><p>${esc(shared.error.message)}</p>`);
+  const projects = mine.error ? [] : mine.data || [], others = (shared.data || []).filter(c => c.owner_id !== user.id);
+  const devices = new Map();
+  for (const p of projects) (devices.get(p.device_id) || devices.set(p.device_id, { name: p.device_name, seen: p.seen_at, list: [] }).get(p.device_id)).list.push(p);
+  const open = (p, d) => `${HOME}/open/${p.project_id}?name=${encodeURIComponent(p.name)}&on=${encodeURIComponent(d.name)}${p.canvas_id ? `&shared=${p.canvas_id}` : ''}`;
+  const computers = [...devices].map(([id, d]) => `
+    <div class="g-dev"><div class="g-dev-h"><b>${esc(d.name)}</b><small>${d.list.length} project${d.list.length === 1 ? '' : 's'} · seen ${when(d.seen)}</small><button class="g-link" data-forget="${esc(id)}" title="Take this computer off your account. Its projects stay on it.">Remove</button></div>
+      <div class="g-list">${d.list.map(p => `<a class="g-item" href="${esc(open(p, d))}"><span class="g-av">${esc((p.name || '?')[0].toUpperCase())}</span>
+        <span><b>${esc(p.name)}</b><small>${p.frames} screen${p.frames === 1 ? '' : 's'}${p.edited_at ? ` · edited ${when(p.edited_at)}` : ''}${p.canvas_id ? ' · shared' : ''}</small></span></a>`).join('')}</div></div>`).join('');
   show(`
-    <h1>Canvases shared with you</h1>
+    <h1>Your projects</h1>
     <p>Signed in as ${esc(user.email)} · <button class="g-link" id="g-out">Sign out</button></p>
-    <div class="g-list">${data.length ? data.map(c => `
+    ${computers || `<p class="g-note">No computer is linked to this account yet. Open Loop on your computer and press <b>Sign in</b> there; its projects will show up here.</p>`}
+    ${computers ? '<p class="g-note">A project opens on the computer it lives on. Your work stays on that computer: only names are listed here.</p>' : ''}
+    ${others.length ? `<h2 class="g-h2">Shared with you</h2><div class="g-list">${others.map(c => `
       <a class="g-item" href="?c=${c.id}"><span class="g-av">${c.owner_avatar ? `<img src="${esc(c.owner_avatar)}" referrerpolicy="no-referrer" alt="">` : esc((c.owner_name || '?')[0])}</span>
-        <span><b>${esc(c.name)}</b><small>${c.owner_id === user.id ? 'Yours' : `from ${esc(c.owner_name || 'someone')}`} · ${new Date(c.updated_at).toLocaleDateString()}</small></span></a>`).join('')
-      : '<p class="g-note">Nothing has been shared with this account yet.</p>'}</div>`);
+        <span><b>${esc(c.name)}</b><small>from ${esc(c.owner_name || 'someone')} · ${new Date(c.updated_at).toLocaleDateString()}</small></span></a>`).join('')}</div>` : ''}`);
   document.getElementById('g-out').onclick = () => sb.auth.signOut().then(() => location.reload());
+  body.querySelectorAll('[data-forget]').forEach(btn => btn.onclick = async () => {
+    if (btn.dataset.sure !== '1') { btn.dataset.sure = '1'; btn.textContent = 'Remove from account?'; setTimeout(() => { btn.dataset.sure = ''; btn.textContent = 'Remove'; }, 4000); return; }
+    const { error } = await sb.from('projects').delete().eq('device_id', btn.dataset.forget);
+    if (error) { btn.textContent = error.message; return; }
+    listScreen(user);
+  });
 }
 
 async function main() {
