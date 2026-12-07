@@ -54,7 +54,6 @@ function signInScreen(note = '') {
 const HOME = 'http://localhost:4800';
 const when = t => { if (!t) return ''; const s = (Date.now() - Date.parse(t)) / 1000, d = new Date(t); return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : s < 7 * 86400 ? `${Math.round(s / 86400)}d ago` : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 async function listScreen(user) {
-  if (!document.getElementById('g-dev-css')) document.head.insertAdjacentHTML('beforeend', '<style id="g-dev-css">.g-h2{margin:22px 0 8px;font:600 14px/1.3 inherit}.g-dev{margin-top:16px}.g-dev-h{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}.g-dev-h b{font-weight:600}.g-dev-h small{opacity:.6;font-size:12px}.g-dev-h .g-link{margin-left:auto;font-size:12px;opacity:.7}</style>'); // (its own styles, so the page works with whichever build of the rest is published)
   const [mine, shared] = await Promise.all([
     sb.from('projects').select('device_id,device_name,project_id,name,frames,canvas_id,edited_at,seen_at').order('edited_at', { ascending: false, nullsFirst: false }),
     sb.from('canvases').select('id,name,owner_id,owner_name,owner_avatar,updated_at').order('updated_at', { ascending: false }),
@@ -64,20 +63,52 @@ async function listScreen(user) {
   const devices = new Map();
   for (const p of projects) (devices.get(p.device_id) || devices.set(p.device_id, { name: p.device_name, seen: p.seen_at, list: [] }).get(p.device_id)).list.push(p);
   const open = (p, d) => `${HOME}/open/${p.project_id}?name=${encodeURIComponent(p.name)}&on=${encodeURIComponent(d.name)}${p.canvas_id ? `&shared=${p.canvas_id}` : ''}`;
-  const computers = [...devices].map(([id, d]) => `
-    <div class="g-dev"><div class="g-dev-h"><b>${esc(d.name)}</b><small>${d.list.length} project${d.list.length === 1 ? '' : 's'} · seen ${when(d.seen)}</small><button class="g-link" data-forget="${esc(id)}" title="Take this computer off your account. Its projects stay on it.">Remove</button></div>
-      <div class="g-list">${d.list.map(p => `<a class="g-item" href="${esc(open(p, d))}"><span class="g-av">${esc((p.name || '?')[0].toUpperCase())}</span>
-        <span><b>${esc(p.name)}</b><small>${p.frames} screen${p.frames === 1 ? '' : 's'}${p.edited_at ? ` · edited ${when(p.edited_at)}` : ''}${p.canvas_id ? ' · shared' : ''}</small></span></a>`).join('')}</div></div>`).join('');
-  show(`
-    <h1>Your projects</h1>
-    <p>Signed in as ${esc(user.email)} · <button class="g-link" id="g-out">Sign out</button></p>
-    ${computers || `<p class="g-note">No computer is linked to this account yet. Open Loop on your computer and press <b>Sign in</b> there; its projects will show up here.</p>`}
-    ${computers ? '<p class="g-note">A project opens on the computer it lives on. Your work stays on that computer: only names are listed here.</p>' : ''}
-    ${others.length ? `<h2 class="g-h2">Shared with you</h2><div class="g-list">${others.map(c => `
-      <a class="g-item" href="?c=${c.id}"><span class="g-av">${c.owner_avatar ? `<img src="${esc(c.owner_avatar)}" referrerpolicy="no-referrer" alt="">` : esc((c.owner_name || '?')[0])}</span>
-        <span><b>${esc(c.name)}</b><small>from ${esc(c.owner_name || 'someone')} · ${new Date(c.updated_at).toLocaleDateString()}</small></span></a>`).join('')}</div>` : ''}`);
+  const prof = profileOf(user);
+  // the same page as Loop Home on a computer: a header, the big title, search, and a grid of covers with their names
+  gate.hidden = true;
+  let page = document.getElementById('lp');
+  if (!page) {
+    document.head.insertAdjacentHTML('beforeend', `<style id="lp-css">
+#lp{position:fixed;inset:0;z-index:50;overflow:auto;--paper:light-dark(#F4F4F5,#141416);--surface:light-dark(#fff,#1D1D20);--line:light-dark(#E4E4E7,#2E2E33);--ink:light-dark(#17171A,#EDEDEF);--ink-2:light-dark(#48484D,#C3C3C8);--muted:light-dark(#88888F,#838389);--accent:light-dark(#2F5BFF,#6E8BFF);--hover:color-mix(in srgb,var(--ink) 6%,transparent);color-scheme:light dark;background:light-dark(#fff,#0b0b0d);color:var(--ink);font:14px/1.4 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+#lp *{box-sizing:border-box}#lp button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.lp-head{display:flex;align-items:center;gap:10px;height:56px;padding:0 20px}
+.lp-word{width:66px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;overflow:visible;margin-right:auto}
+.lp-chip{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px 0 3px;border-radius:99px;font-weight:500;font-size:12.5px;color:var(--ink-2);box-shadow:0 0 0 1px var(--line)}
+.lp-av{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;overflow:hidden;background:color-mix(in srgb,var(--accent) 22%,var(--surface));color:var(--accent);font-weight:600;font-size:11px}.lp-av img{width:100%;height:100%;object-fit:cover}
+.lp-out{height:30px;padding:0 11px;border-radius:99px;font-size:12.5px;color:var(--muted)}.lp-out:hover{background:var(--hover);color:var(--ink)}
+.lp-main{max-width:1240px;margin:0 auto;padding:28px clamp(16px,4vw,48px) 80px}
+.lp-main h1{margin:0 0 22px;font-size:clamp(40px,7vw,68px);font-weight:600;letter-spacing:-.035em;line-height:1}
+.lp-find{display:flex;align-items:center;gap:10px;height:50px;padding:0 18px;margin-bottom:34px;border-radius:14px;background:var(--paper);color:var(--muted)}
+.lp-find svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;flex:none}.lp-find input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;font-size:15px;color:var(--ink)}
+.lp-dev{display:flex;align-items:baseline;gap:10px;margin:0 0 14px}.lp-dev b{font-weight:600;font-size:15px}.lp-dev small{color:var(--muted);font-size:12.5px}.lp-dev button{margin-left:auto;font-size:12.5px;color:var(--muted);padding:3px 8px;border-radius:7px}.lp-dev button:hover{background:var(--hover);color:var(--ink)}
+.lp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:28px 20px;margin-bottom:44px}
+.lp-card{display:block;min-width:0;text-decoration:none;color:inherit}
+.lp-cover{position:relative;display:block;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--paper);background-image:radial-gradient(color-mix(in srgb,var(--ink) 16%,transparent) 1px,transparent 1.3px);background-size:14px 14px;background-position:7px 7px;transition:transform .15s}
+.lp-card:hover .lp-cover{box-shadow:0 0 0 1px var(--line)}.lp-card:active .lp-cover{transform:scale(.992)}
+.lp-cover i{position:absolute;left:50%;top:44%;translate:-50% -50%;display:grid;place-items:center;width:52px;height:52px;border-radius:14px;background:var(--surface);box-shadow:0 0 0 1px var(--line);font:600 20px/1 inherit;font-style:normal;color:var(--ink-2);overflow:hidden}.lp-cover i img{width:100%;height:100%;object-fit:cover}
+.lp-foot{display:block;padding:10px 2px 0}.lp-foot b{display:block;font-weight:550;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lp-foot small{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+.lp-note{color:var(--muted);font-size:13px;max-width:56ch;line-height:1.5}.lp-empty{color:var(--muted)}
+</style>`);
+    page = document.createElement('div'); page.id = 'lp'; document.body.appendChild(page);
+  }
+  const card = (href, name, sub, mark) => `<a class="lp-card" href="${esc(href)}" data-name="${esc(name.toLowerCase())}"><span class="lp-cover"><i>${mark}</i></span><span class="lp-foot"><b>${esc(name)}</b><small>${sub}</small></span></a>`;
+  const computers = [...devices].map(([id, d]) => `<section data-sec><div class="lp-dev"><b>${esc(d.name)}</b><small>${d.list.length} project${d.list.length === 1 ? '' : 's'} · seen ${when(d.seen)}</small><button data-forget="${esc(id)}" title="Take this computer off your account. Its projects stay on it.">Remove</button></div>
+      <div class="lp-grid">${d.list.map(p => card(open(p, d), p.name, `${p.frames} screen${p.frames === 1 ? '' : 's'}${p.edited_at ? ` · edited ${when(p.edited_at)}` : ''}${p.canvas_id ? ' · shared' : ''}`, esc((p.name || '?')[0].toUpperCase()))).join('')}</div></section>`).join('');
+  const sharedHtml = others.length ? `<section data-sec><div class="lp-dev"><b>Shared with you</b><small>${others.length}</small></div><div class="lp-grid">${others.map(c => card(`?c=${c.id}`, c.name, `from ${esc(c.owner_name || 'someone')} · ${when(c.updated_at)}`, c.owner_avatar ? `<img src="${esc(c.owner_avatar)}" referrerpolicy="no-referrer" alt="">` : esc((c.owner_name || '?')[0].toUpperCase()))).join('')}</div></section>` : '';
+  page.innerHTML = `<header class="lp-head"><svg class="lp-word" viewBox="0 0 80 14" role="img" aria-label="Loop"><path d="M2 2v10h12"/><rect x="19" y="2" width="16" height="10" rx="5"/><rect x="40" y="2" width="16" height="10" rx="5"/><path d="M62 12V2h12.5a3.5 3.5 0 0 1 0 7H62"/></svg>
+      <span class="lp-chip"><span class="lp-av">${prof.avatar ? `<img src="${esc(prof.avatar)}" referrerpolicy="no-referrer" alt="">` : esc((prof.name || '?')[0].toUpperCase())}</span>${esc(prof.email || prof.name)}</span><button class="lp-out" id="g-out">Sign out</button></header>
+    <main class="lp-main"><h1>Canvases</h1>
+      <label class="lp-find"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg><input id="lp-q" type="search" placeholder="Search canvases" autocomplete="off" spellcheck="false" aria-label="Search canvases"></label>
+      ${computers || '<p class="lp-note">No computer is linked to this account yet. Open Loop on your computer and press <b>Sign in</b> there; its canvases will show up here.</p>'}
+      ${sharedHtml}
+      ${computers ? '<p class="lp-note">A canvas opens on the computer it lives on. Your work stays on that computer: only names are listed here, which is why there are no pictures.</p>' : ''}
+      <p class="lp-empty" id="lp-none" hidden>Nothing by that name.</p></main>`;
   document.getElementById('g-out').onclick = () => sb.auth.signOut().then(() => location.reload());
-  body.querySelectorAll('[data-forget]').forEach(btn => btn.onclick = async () => {
+  const q = document.getElementById('lp-q');
+  q.oninput = () => { const t = q.value.trim().toLowerCase(); let any = false;
+    page.querySelectorAll('[data-sec]').forEach(sec => { let n = 0; sec.querySelectorAll('.lp-card').forEach(c => { const on = !t || c.dataset.name.includes(t); c.hidden = !on; c.style.display = on ? '' : 'none'; if (on) n++; }); sec.style.display = n ? '' : 'none'; if (n) any = true; });
+    document.getElementById('lp-none').hidden = any || !t; };
+  page.querySelectorAll('[data-forget]').forEach(btn => btn.onclick = async () => {
     if (btn.dataset.sure !== '1') { btn.dataset.sure = '1'; btn.textContent = 'Remove from account?'; setTimeout(() => { btn.dataset.sure = ''; btn.textContent = 'Remove'; }, 4000); return; }
     const { error } = await sb.from('projects').delete().eq('device_id', btn.dataset.forget);
     if (error) { btn.textContent = error.message; return; }
